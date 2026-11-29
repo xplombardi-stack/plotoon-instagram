@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       acao:
-        description: "publicar, verificar ou testar"
+        description: "publicar, verificar, testar ou comentarios"
         default: "publicar"
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
         run: |
-          if [ "${{ github.event.inputs.acao }}" = "verificar" ] || [ "${{ github.event.inputs.acao }}" = "testar" ]; then
+          if [ "${{ github.event.inputs.acao }}" = "verificar" ] || [ "${{ github.event.inputs.acao }}" = "testar" ] || [ "${{ github.event.inputs.acao }}" = "comentarios" ]; then
             python scripts/publicar.py "${{ github.event.inputs.acao }}"
           else
             python scripts/publicar.py

@@ -8,9 +8,12 @@ Quando publica, grava publicado.json na pasta e não mexe mais nela.
 Modos:
   python scripts/publicar.py            -> publica o que estiver aprovado e no horário
   python scripts/publicar.py verificar  -> só confere se a chave funciona (não publica nada)
+  python scripts/publicar.py comentarios -> conta comentários dos posts e quantos pediram ZAP/MENTOR/INSTA/ANÚNCIO
+                                            (só números: o repositório é público, então não mostra nome nem texto de ninguém)
 """
 import json
 import os
+import unicodedata
 import sys
 import time
 import urllib.error
@@ -116,6 +119,35 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "verificar":
         c = graph(f"/{ig}", {"fields": "username,followers_count,media_count"})
         print(f"Chave OK: @{c.get('username')} · {c.get('media_count')} posts · {c.get('followers_count')} seguidores")
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "comentarios":
+        palavras = ["ZAP", "MENTOR", "INSTA", "ANUNCIO", "EU QUERO"]
+        limpa = lambda t: unicodedata.normalize("NFD", t or "").encode("ascii", "ignore").decode().upper()
+        midias = graph(f"/{ig}/media", {"fields": "id,caption,timestamp,comments_count,like_count", "limit": "20"}).get("data", [])
+        total = {k: 0 for k in palavras}
+        sem_resposta = 0
+        for m in midias:
+            linha = f"{m.get('timestamp', '')[:16]} | {limpa(m.get('caption'))[:38]:38} | {m.get('comments_count', 0):>3} coment. | {m.get('like_count', 0):>3} curt."
+            if m.get("comments_count"):
+                try:
+                    cs = graph(f"/{m['id']}/comments", {"fields": "text,replies{id}", "limit": "100"}).get("data", [])
+                except RuntimeError as e:
+                    print(linha, "| sem acesso aos comentários:", str(e)[:80])
+                    continue
+                achou = {}
+                for c in cs:
+                    t = limpa(c.get("text"))
+                    for k in palavras:
+                        if k in t:
+                            achou[k] = achou.get(k, 0) + 1
+                            total[k] += 1
+                            if not (c.get("replies") or {}).get("data"):
+                                sem_resposta += 1
+                            break
+                if achou:
+                    linha += " | " + ", ".join(f"{k}: {n}" for k, n in achou.items())
+            print(linha)
+        print("Pediram pela palavra:", ", ".join(f"{k}: {n}" for k, n in total.items()), f"| sem resposta: {sem_resposta}")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "testar":
         # prepara cada imagem na Meta sem publicar (o rascunho some sozinho em 24h)
