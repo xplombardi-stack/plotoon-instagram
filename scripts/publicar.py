@@ -1,18 +1,23 @@
 """Publica no Instagram do Plotoon (@plotoon.app) os posts aprovados da pasta posts/.
 
 Cada post é uma pasta em posts/ com:
-  - 1.jpg (e 2.jpg, 3.jpg... vira carrossel)
-  - post.json: {"titulo", "legenda", "aprovado": true/false, "quando": "2026-11-27T12:00:00-03:00" ou null}
+  - 1.jpg (e 2.jpg, 3.jpg... vira carrossel), ou video.mp4 (vira Reel, também no feed)
+  - post.json: {"titulo", "legenda", "aprovado": true/false, "quando": "2026-11-27T12:00:00-03:00" ou null,
+                "capa_ms": 1500 (só Reel, opcional: o segundo do vídeo que vira capa, em milissegundos)}
 Quando publica, grava publicado.json na pasta e não mexe mais nela.
 
 Modos:
   python scripts/publicar.py            -> publica o que estiver aprovado e no horário
   python scripts/publicar.py verificar  -> só confere se a chave funciona (não publica nada)
-  python scripts/publicar.py comentarios -> conta comentários dos posts e quantos pediram ZAP/MENTOR/INSTA/ANÚNCIO
+  python scripts/publicar.py comentarios -> conta comentários dos posts e quantos pediram cada palavra (ZAP, AGENTE, IA...)
                                             (só números: o repositório é público, então não mostra nome nem texto de ninguém)
 """
 import json
 import os
+import re
+import shutil
+import subprocess
+import tempfile
 import unicodedata
 import sys
 import time
@@ -22,7 +27,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-GRAPH = "https://graph.facebook.com/v25.0"
+VERSAO = "v25.0"
+GRAPH = f"https://graph.facebook.com/{VERSAO}"
 PAGINA = os.environ.get("IG_PAGE_ID", "1507688999086201")  # Página do Facebook "Plotoon"
 RAIZ = Path(__file__).resolve().parent.parent
 POSTS = RAIZ / "posts"
@@ -82,7 +88,93 @@ def url_publica(arquivo):
     return f"https://raw.githubusercontent.com/{repo}/{sha}/{urllib.parse.quote(rel)}"
 
 
+def chave_legenda(t):
+    linha = (t or "").strip().split("\n")[0]
+    return re.sub(r"[^a-z0-9]+", " ", unicodedata.normalize("NFD", linha).encode("ascii", "ignore").decode().lower()).strip()
+
+
+def ja_postado(ig, legenda):
+    """O Instagram é a fonte da verdade: se um post recente tem a mesma 1ª linha de legenda, ele já saiu
+    (uma rodada que começa logo depois da outra pode não ver o publicado.json recém-gravado)."""
+    alvo = chave_legenda(legenda)
+    if len(alvo) < 12:
+        return None
+    try:
+        midias = graph(f"/{ig}/media", {"fields": "id,caption,permalink,timestamp", "limit": "12"}).get("data", [])
+    except RuntimeError:
+        return None
+    return next((m for m in midias if chave_legenda(m.get("caption")) == alvo), None)
+
+
+def enviar_video(container, video):
+    """Envio resumível: o arquivo vai direto pra Meta, sem precisar de link público."""
+    req = urllib.request.Request(
+        f"https://rupload.facebook.com/ig-api-upload/{VERSAO}/{container}",
+        data=video.read_bytes(),
+        method="POST",
+        headers={"Authorization": f"OAuth {token()}", "offset": "0", "file_size": str(video.stat().st_size)},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Envio do vídeo recusado ({e.code}): {e.read().decode(errors='replace')[:300]}") from None
+
+
+def padrao_meta(video):
+    """Recomprime no formato que a Meta mais aceita (H.264 High 4.1, 30 fps, quadro-chave a cada 2 s, AAC 48 kHz)."""
+    if not shutil.which("ffmpeg"):
+        subprocess.run("sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg", shell=True, check=True)
+    saida = Path(tempfile.mkdtemp()) / "reel_meta.mp4"  # fora de posts/: não vai pro repositório
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-c:v", "libx264", "-profile:v", "high", "-level:v", "4.1",
+                    "-pix_fmt", "yuv420p", "-r", "30", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-b:v", "5M",
+                    "-maxrate", "6M", "-bufsize", "10M", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                    "-movflags", "+faststart", str(saida)], check=True)
+    return saida
+
+
+def publicar_reel(ig, info, video):
+    """A Meta às vezes recusa vídeo mais longo de forma intermitente (o mesmo arquivo passa na tentativa seguinte):
+    tenta 3 vezes com o original e, se não for, 2 vezes recomprimido. Container não publicado some sozinho em 24 h."""
+    erros = []
+    for fase, vezes in (("original", 3), ("padrão Meta", 2)):
+        if fase == "padrão Meta":
+            video = padrao_meta(video)
+        for n in range(vezes):
+            print(f"  Reel ({video.stat().st_size / 1e6:.1f} MB, {fase}), tentativa {n + 1}/{vezes}")
+            criacao = graph(f"/{ig}/media", {"media_type": "REELS", "upload_type": "resumable", "caption": info.get("legenda", ""),
+                                              "share_to_feed": "true", "thumb_offset": str(int(info.get("capa_ms", 1500)))}, "POST")["id"]
+            try:
+                enviar_video(criacao, video)
+            except RuntimeError as e:
+                erros.append(str(e)[:120])
+                print(f"  {e}")
+                time.sleep(45)
+                continue
+            situacao = None
+            for _ in range(40):  # até 10 minutos processando
+                situacao = graph(f"/{criacao}", {"fields": "status_code,status"})
+                if situacao.get("status_code") in ("FINISHED", "ERROR", "EXPIRED"):
+                    break
+                time.sleep(15)
+            if (situacao or {}).get("status_code") == "FINISHED":
+                return criacao
+            erros.append(f"processamento: {situacao}"[:160])
+            print(f"  a Meta não processou: {situacao}")
+            time.sleep(45)
+    raise RuntimeError("A Meta recusou o Reel em todas as tentativas: " + " | ".join(erros[-3:]))
+
+
 def publicar_post(ig, pasta, info):
+    video = pasta / "video.mp4"
+    if video.exists():
+        criacao = publicar_reel(ig, info, video)
+        media = graph(f"/{ig}/media_publish", {"creation_id": criacao}, "POST")["id"]
+        try:
+            link = graph(f"/{media}", {"fields": "permalink"}).get("permalink")
+        except RuntimeError:
+            link = None
+        return media, link
     imagens = sorted(pasta.glob("*.jpg"), key=lambda p: int(p.stem) if p.stem.isdigit() else 999)
     if not imagens:
         raise RuntimeError("Pasta sem imagem .jpg")
@@ -121,7 +213,7 @@ def main():
         print(f"Chave OK: @{c.get('username')} · {c.get('media_count')} posts · {c.get('followers_count')} seguidores")
         return
     if len(sys.argv) > 1 and sys.argv[1] == "comentarios":
-        palavras = ["ZAP", "MENTOR", "INSTA", "ANUNCIO", "EU QUERO"]
+        palavras = ["ZAP", "MENTOR", "INSTA", "ANUNCIO", "EU QUERO", "AGENTE", "IA"]
         limpa = lambda t: unicodedata.normalize("NFD", t or "").encode("ascii", "ignore").decode().upper()
         midias = graph(f"/{ig}/media", {"fields": "id,caption,timestamp,comments_count,like_count", "limit": "20"}).get("data", [])
         total = {k: 0 for k in palavras}
@@ -138,7 +230,7 @@ def main():
                 for c in cs:
                     t = limpa(c.get("text"))
                     for k in palavras:
-                        if k in t:
+                        if re.search(rf"\b{k}S?\b", t):
                             achou[k] = achou.get(k, 0) + 1
                             total[k] += 1
                             if not (c.get("replies") or {}).get("data"):
@@ -152,7 +244,10 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "testar":
         # prepara cada imagem na Meta sem publicar (o rascunho some sozinho em 24h)
         for pasta in sorted(p for p in POSTS.iterdir() if p.is_dir()):
-            img = sorted(pasta.glob("*.jpg"))[0]
+            imgs = sorted(pasta.glob("*.jpg"))
+            if not imgs or (pasta / "video.mp4").exists():
+                continue  # Reel: o teste seria mandar o vídeo inteiro; ele é conferido na hora de publicar
+            img = imgs[0]
             c = graph(f"/{ig}/media", {"image_url": url_publica(img), "caption": "teste"}, "POST")["id"]
             esperar_pronto(c)
             print(f"  {pasta.name}: imagem aceita pela Meta (nada publicado)")
@@ -168,6 +263,11 @@ def main():
         if feitos >= LIMITE_POR_RODADA:
             break
         print(f"Publicando {pasta.name}…")
+        ja = ja_postado(ig, info.get("legenda", ""))
+        if ja:
+            (pasta / "publicado.json").write_text(json.dumps({"media_id": ja["id"], "permalink": ja.get("permalink"), "em": ja.get("timestamp"), "ja_estava_no_perfil": True}, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"  já estava no perfil: {ja.get('permalink')} (só registrei)")
+            continue
         try:
             media, link = publicar_post(ig, pasta, info)
         except RuntimeError as e:
@@ -178,6 +278,8 @@ def main():
         (pasta / "publicado.json").write_text(json.dumps({"media_id": media, "permalink": link, "em": datetime.now(timezone.utc).isoformat()}, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"  publicado: {link or media}")
         feitos += 1
+        if (pasta / "video.mp4").exists():
+            break  # no máximo 1 Reel por rodada
         time.sleep(20)
     print(f"{feitos} post(s) publicado(s) nesta rodada.")
 
