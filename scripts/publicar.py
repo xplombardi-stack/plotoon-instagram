@@ -137,7 +137,9 @@ def publicar_reel(ig, info, video):
     """A Meta às vezes recusa vídeo mais longo de forma intermitente (o mesmo arquivo passa na tentativa seguinte):
     tenta 3 vezes com o original e, se não for, 2 vezes recomprimido. Container não publicado some sozinho em 24 h."""
     erros = []
-    for fase, vezes in (("original", 3), ("padrão Meta", 2)):
+    video_original = video
+    fases = () if info.get("via_link") else (("original", 3), ("padrão Meta", 2))  # via_link: pula o envio do arquivo
+    for fase, vezes in fases:
         if fase == "padrão Meta":
             video = padrao_meta(video)
         for n in range(vezes):
@@ -162,6 +164,24 @@ def publicar_reel(ig, info, video):
             erros.append(f"processamento: {situacao}"[:160])
             print(f"  a Meta não processou: {situacao}")
             time.sleep(45)
+    # último caminho: a Meta baixa o vídeo do link público do repositório (em vez de receber o arquivo)
+    for n in range(2):
+        print(f"  Reel pelo link público, tentativa {n + 1}/2")
+        try:
+            criacao = graph(f"/{ig}/media", {"media_type": "REELS", "video_url": url_publica(video_original), "caption": info.get("legenda", ""),
+                                              "share_to_feed": "true", "thumb_offset": str(int(info.get("capa_ms", 1500)))}, "POST")["id"]
+        except RuntimeError as e:
+            erros.append(str(e)[:120]); print(f"  {e}"); time.sleep(30); continue
+        situacao = None
+        for _ in range(40):
+            situacao = graph(f"/{criacao}", {"fields": "status_code,status"})
+            if situacao.get("status_code") in ("FINISHED", "ERROR", "EXPIRED"):
+                break
+            time.sleep(15)
+        if (situacao or {}).get("status_code") == "FINISHED":
+            return criacao
+        erros.append(f"link: {situacao}"[:200]); print(f"  a Meta não processou pelo link: {situacao}")
+        time.sleep(30)
     raise RuntimeError("A Meta recusou o Reel em todas as tentativas: " + " | ".join(erros[-3:]))
 
 

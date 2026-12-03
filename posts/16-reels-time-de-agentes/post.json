@@ -4,5 +4,6 @@
   "aprovado": true,
   "quando": "2026-12-03T12:00:00-03:00",
   "capa_ms": 1500,
-  "origem": "maquina-rells episodes/plotoonapp-2026-12-01-time-de-agentes"
+  "origem": "maquina-rells episodes/plotoonapp-2026-12-01-time-de-agentes",
+  "via_link": true
 }
