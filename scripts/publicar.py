@@ -29,9 +29,9 @@ from pathlib import Path
 
 VERSAO = "v25.0"
 GRAPH = f"https://graph.facebook.com/{VERSAO}"
-PAGINA = os.environ.get("IG_PAGE_ID", "1507688999086201")  # Página do Facebook "Plotoon"
+PAGINA = os.environ.get("IG_PAGE_ID", "1507688999086201")  # Página do Facebook "Plotoon" (a da Vulka vem pelo workflow vulka.yml)
 RAIZ = Path(__file__).resolve().parent.parent
-POSTS = RAIZ / "posts"
+POSTS = RAIZ / os.environ.get("IG_POSTS_DIR", "posts")  # fila do perfil: posts/ (Plotoon) ou posts-vulka/ (Vulka Business)
 LIMITE_POR_RODADA = 3
 
 
@@ -66,7 +66,7 @@ def conta_instagram():
     p = graph(f"/{PAGINA}", {"fields": "instagram_business_account"})
     ig = (p.get("instagram_business_account") or {}).get("id")
     if not ig:
-        raise RuntimeError("A Página Plotoon não tem conta do Instagram ligada.")
+        raise RuntimeError(f"A Página {PAGINA} não tem conta do Instagram ligada (ou a chave não enxerga essa Página).")
     return ig
 
 

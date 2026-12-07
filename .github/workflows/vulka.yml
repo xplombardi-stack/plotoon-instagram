@@ -1,0 +1,48 @@
+name: Publicar no Instagram da Vulka
+
+# Fila do @ da Vulka Business (pasta posts-vulka/). Usa o mesmo script e a mesma chave do Plotoon,
+# mas aponta pra Página "Vulka Business" e nunca toca na pasta posts/ do @plotoon.app.
+# Sem agendamento por enquanto: roda só quando entra post em posts-vulka/ ou quando alguém manda rodar.
+on:
+  push:
+    branches: [main]
+    paths: ["posts-vulka/**"]
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: "verificar, testar ou publicar"
+        default: "verificar"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-instagram-vulka
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Publicar posts aprovados da Vulka
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_PAGE_ID: "1570610372800096"
+          IG_POSTS_DIR: "posts-vulka"
+        run: |
+          if [ "${{ github.event.inputs.acao }}" = "verificar" ] || [ "${{ github.event.inputs.acao }}" = "testar" ]; then
+            python scripts/publicar.py "${{ github.event.inputs.acao }}"
+          else
+            python scripts/publicar.py
+          fi
+      - name: Guardar o que foi publicado
+        if: always()
+        run: |
+          git config user.name "Publicador Plotoon"
+          git config user.email "actions@users.noreply.github.com"
+          git add posts-vulka
+          git diff --cached --quiet || (git commit -m "Registra posts publicados da Vulka [skip ci]" && git pull --rebase && git push)

@@ -14,3 +14,10 @@ Fila de posts do @plotoon.app. Uma automação do GitHub publica sozinha, a cada
 - Pra testar se a chave funciona sem publicar nada: Actions → Publicar no Instagram → Run workflow → ação `verificar`.
 
 Este repositório não tem nada a ver com o site nem com o banco do Plotoon.
+
+## Vulka Business
+
+O @ da Vulka Business usa o mesmo script e a mesma chave, com fila própria na pasta `posts-vulka/` e o workflow "Publicar no Instagram da Vulka" (`.github/workflows/vulka.yml`), que aponta pra Página "Vulka Business". A fila do @plotoon.app (`posts/`) não muda.
+
+- Testar a conexão sem publicar: Actions → Publicar no Instagram da Vulka → Run workflow → ação `verificar`.
+- Um post só sai com `"aprovado": true` no `post.json`.
